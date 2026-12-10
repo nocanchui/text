@@ -37,7 +37,7 @@
   /* ---------- 选文章：?p=slug 优先，没有就用默认文章 ---------- */
   // 想永远只显示某一篇，就把下面改成 return 'text';（换成你的 slug）
   function defaultSlug() {
-  return 'sleep';   // 你的 slug
+  return 'forever';   // 你的 slug
 }
 
   const slug = new URLSearchParams(location.search).get('p') || defaultSlug();
