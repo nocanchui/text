@@ -3,25 +3,30 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>文章</title>
+<title>share</title>
 <link rel="stylesheet" href="./style.css">
-<script src="marked.min.js"></script>
 </head>
 <body>
 <div class="wrap">
 
-  <div class="article-header">
-    <h1 id="title">加载中…</h1>
-  </div>
+    <header>
+    <div class="header-top">
+      <h1>share</h1>
+      <label class="sort-label">
+        排序
+        <select id="sort-select">
+          <option value="desc">时间倒序</option>
+          <option value="asc">时间顺序</option>
+        </select>
+      </label>
+    </div>
+    <p id="meta">共 0 篇</p>
+  </header>
 
-  <div class="article-body" id="body">
-    <p class="article-status">加载中…</p>
-  </div>
+  <ul class="toc" id="toc"></ul>
 
-  <nav class="article-pager" id="article-pager" aria-label="文章内分页" hidden></nav>
-  <p class="back-to-top-wrap">
-    <a href="#" id="back-to-top" class="back-to-top">↑ 回到顶部</a>
-  </p>
+  <nav class="pager" id="pager" aria-label="分页" hidden></nav>
+
 </div>
 
 <script src="posts.js"></script>
@@ -29,92 +34,135 @@
 (function () {
   'use strict';
 
-  marked.setOptions({ breaks: true });
-  const titleEl = document.getElementById('title');
-  const bodyEl  = document.getElementById('body');
-  const pagerEl = document.getElementById('article-pager');
+  /* ---------- 配置：每页显示多少篇 ---------- */
+  const PER_PAGE = 20;
 
-  /* ---------- 选文章：?p=slug 优先，没有就用默认文章 ---------- */
-  // 想永远只显示某一篇，就把下面改成 return 'text';（换成你的 slug）
-  function defaultSlug() {
-  return 'forever';   // 你的 slug
-}
+  const tocEl      = document.getElementById('toc');
+  const pagerEl    = document.getElementById('pager');
+  const metaEl     = document.getElementById('meta');
+  const sortSelect = document.getElementById('sort-select');
 
-  const slug = new URLSearchParams(location.search).get('p') || defaultSlug();
-  const post = (window.POSTS || []).find(function (p) { return p.slug === slug; });
+  /* ---------- 状态：page / sort ----------
+     存在 URL hash 里，例如 index.html#page=2&sort=asc
+     默认第 1 页、最新在前，此时 hash 为空 */
+  let currentState = readState();
 
-  if (!post) {
-    document.title = '文章不存在';
-    titleEl.textContent = '文章不存在';
-    bodyEl.innerHTML =
-      '<p class="article-status">没有找到这篇文章。</p>';
-    pagerEl.hidden = true;
-    return;
+  function readState() {
+    const params = new URLSearchParams(location.hash.slice(1));
+    let page = parseInt(params.get('page'), 10);
+    if (!Number.isFinite(page) || page < 1) page = 1;
+    return {
+      page: page,
+      sort: params.get('sort') === 'asc' ? 'asc' : 'desc'
+    };
   }
 
-  document.title = post.title + ' — share';
-  titleEl.textContent = post.title;
+  /* 把状态写回 URL。file:// 下浏览器可能禁止 pushState，
+     用 try/catch 包住——失败也不影响页面功能 */
+  function writeState(state) {
+    const params = new URLSearchParams();
+    if (state.page > 1) params.set('page', String(state.page));
+    if (state.sort === 'asc') params.set('sort', 'asc');
+    const hash = params.toString() ? '#' + params.toString() : '#';
+    if (location.hash === hash) return;
+    try {
+      history.pushState(null, '', hash);
+    } catch (err) { /* 忽略 */ }
+  }
 
-  /* ---------- 分页状态 ---------- */
-  let pages = [];
-  let currentPage = readPage();
+  function setState(patch) {
+    currentState = Object.assign({}, currentState, patch);
+    writeState(currentState);
+    render();
+  }
 
-  fetch('posts/' + encodeURIComponent(slug) + '.md', {
-    headers: { 'Accept': 'text/plain' },
-    cache: 'no-store'
-  })
-    .then(function (res) {
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      return res.text();
-    })
-    .then(function (md) {
-      if (typeof marked === 'undefined') throw new Error('marked 未加载');
+  /* ---------- 工具：HTML 转义 ---------- */
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
 
-      // ::: 标题 … :::   默认折叠
-      // ::: open 标题 … :::  默认展开
-      md = md.replace(
-        /^:::[ \t]*(open[ \t]+)?(.+?)[ \t]*\r?\n([\s\S]*?)\r?\n:::[ \t]*$/gm,
-        function (_, open, title, inner) {
-          return '\n<details' + (open ? ' open' : '') + '>\n<summary>' +
-                 title.trim() + '</summary>\n\n' +
-                 inner.trim() + '\n\n</details>\n';
-        }
-      );
-
-      let html = marked.parse(md);
-
-      pages = html.split(/<!--\s*pagebreak\s*-->/i)
-                  .map(function (s) { return s.trim(); })
-                  .filter(function (s) { return s.length > 0; });
-
-      if (pages.length === 0) {
-        pages = ['<p class="article-status">（空文章）</p>'];
-      }
-
-      currentPage = Math.min(Math.max(1, currentPage), pages.length);
-      renderPage();
-    })
-    .catch(function (err) {
-      bodyEl.innerHTML =
-        '<p class="article-status">文章加载失败（' + esc(err.message) + '）。</p>' +
-        '<p class="article-status">如果是直接双击 HTML 打开的，请改用本地服务器。</p>';
+  /* ---------- 排序 ---------- */
+  function getSortedPosts(sort) {
+    return (window.POSTS || []).slice().sort(function (a, b) {
+      if (a.date === b.date) return 0;
+      return sort === 'asc'
+        ? a.date.localeCompare(b.date)   // 早 → 晚
+        : b.date.localeCompare(a.date);  // 晚 → 早
     });
-
-  /* ---------- 渲染当前页 ---------- */
-  function renderPage() {
-    bodyEl.innerHTML = pages[currentPage - 1];
-    renderPager();
-    writeHash(currentPage);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    if (typeof window.__resetScrollTracking === 'function') {
-      window.__resetScrollTracking();
-    }
   }
 
-  function renderPager() {
-    const total = pages.length;
+  /* ---------- 页码序列：1 … 4 5 6 … 10 ---------- */
+  function pageNumbers(current, total) {
+    if (total <= 7) {
+      const all = [];
+      for (let i = 1; i <= total; i++) all.push(i);
+      return all;
+    }
+    const pages = [1];
+    if (current > 3) pages.push(null);              // null 表示省略号
+    const from = Math.max(2, current - 1);
+    const to   = Math.min(total - 1, current + 1);
+    for (let i = from; i <= to; i++) pages.push(i);
+    if (current < total - 2) pages.push(null);
+    pages.push(total);
+    return pages;
+  }
 
-    if (total <= 1) {
+  function hrefFor(page, sort) {
+    const params = new URLSearchParams();
+    if (page > 1) params.set('page', String(page));
+    if (sort === 'asc') params.set('sort', 'asc');
+    const s = params.toString();
+    return s ? '#' + s : '#';
+  }
+
+  /* ---------- 渲染 ---------- */
+  function render() {
+    const all        = getSortedPosts(currentState.sort);
+    const totalPages = Math.max(1, Math.ceil(all.length / PER_PAGE));
+
+    // 页码越界（比如删了文章）时自动钳制，只改内存不改 URL
+    if (currentState.page > totalPages) currentState.page = totalPages;
+    const page = currentState.page;
+
+    sortSelect.value = currentState.sort;
+
+    // 当前页的文章
+    const start     = (page - 1) * PER_PAGE;
+    const pageItems = all.slice(start, start + PER_PAGE);
+
+    // 目录列表
+    tocEl.innerHTML = pageItems.map(function (post) {
+      return (
+        '<li class="toc-item">' +
+'<a href="./article.html?p=' + encodeURIComponent(post.slug) + '">' +
+            '<div class="toc-main">' +
+              '<h2 class="toc-title">' + esc(post.title) + '</h2>' +
+              (post.desc
+                ? '<p class="toc-desc">' + esc(post.desc) + '</p>'
+                : '') +
+               '</div>' +
+            '</a>' +
+        '</li>'
+      );
+    }).join('');
+
+    // 顶部统计
+    if (all.length === 0) {
+      metaEl.textContent = '还没有文章';
+    } else if (totalPages > 1) {
+      metaEl.textContent = '共 ' + all.length + ' 篇 · 第 ' + page + ' / ' + totalPages + ' 页';
+    } else {
+      metaEl.textContent = '共 ' + all.length + ' 篇';
+    }
+
+    renderPager(page, totalPages);
+  }
+
+  function renderPager(page, totalPages) {
+    if (totalPages <= 1) {          // 只有一页就不显示分页条
       pagerEl.hidden = true;
       pagerEl.innerHTML = '';
       return;
@@ -123,139 +171,59 @@
 
     const parts = [];
 
-    parts.push(currentPage > 1
-      ? '<a class="pager-btn" href="#" data-page="' + (currentPage - 1) + '" rel="prev">上一页</a>'
+    // 上一页
+    parts.push(page > 1
+      ? '<a class="pager-btn" href="' + hrefFor(page - 1, currentState.sort) +
+        '" data-page="' + (page - 1) + '" rel="prev">上一页</a>'
       : '<span class="pager-btn is-disabled">上一页</span>');
 
-    pageNumbers(currentPage, total).forEach(function (n) {
+    // 页码
+    pageNumbers(page, totalPages).forEach(function (n) {
       if (n === null) {
         parts.push('<span class="pager-gap">…</span>');
-      } else if (n === currentPage) {
+      } else if (n === page) {
         parts.push('<span class="pager-num is-current" aria-current="page">' + n + '</span>');
       } else {
-        parts.push('<a class="pager-num" href="#" data-page="' + n + '">' + n + '</a>');
+        parts.push('<a class="pager-num" href="' + hrefFor(n, currentState.sort) +
+          '" data-page="' + n + '">' + n + '</a>');
       }
     });
 
-    parts.push(currentPage < total
-      ? '<a class="pager-btn" href="#" data-page="' + (currentPage + 1) + '" rel="next">下一页</a>'
+    // 下一页
+    parts.push(page < totalPages
+      ? '<a class="pager-btn" href="' + hrefFor(page + 1, currentState.sort) +
+        '" data-page="' + (page + 1) + '" rel="next">下一页</a>'
       : '<span class="pager-btn is-disabled">下一页</span>');
-
-    parts.push('<span class="pager-info">第 ' + currentPage + ' / ' + total + ' 页</span>');
 
     pagerEl.innerHTML = parts.join('');
   }
 
-  function pageNumbers(current, total) {
-    if (total <= 7) {
-      const all = [];
-      for (let i = 1; i <= total; i++) all.push(i);
-      return all;
-    }
-    const arr = [1];
-    if (current > 3) arr.push(null);
-    const from = Math.max(2, current - 1);
-    const to   = Math.min(total - 1, current + 1);
-    for (let i = from; i <= to; i++) arr.push(i);
-    if (current < total - 2) arr.push(null);
-    arr.push(total);
-    return arr;
-  }
-
-  /* ---------- URL hash：#page=2 ---------- */
-  function readPage() {
-    const params = new URLSearchParams(location.hash.slice(1));
-    const n = parseInt(params.get('page'), 10);
-    return Number.isFinite(n) && n >= 1 ? n : 1;
-  }
-
-  function writeHash(n) {
-    const params = new URLSearchParams(location.hash.slice(1));
-    if (n > 1) params.set('page', String(n));
-    else params.delete('page');
-    const hash = params.toString() ? '#' + params.toString() : '#';
-    if (location.hash === hash) return;
-    try { history.pushState(null, '', hash); } catch (e) {}
-  }
-
   /* ---------- 交互 ---------- */
-  document.getElementById('back-to-top').addEventListener('click', function (e) {
-    e.preventDefault();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  // 排序切换：换排序后回到第 1 页
+  sortSelect.addEventListener('change', function () {
+    setState({ sort: sortSelect.value, page: 1 });
   });
 
+  // 分页点击：统一走 JS 状态，不依赖浏览器默认跳转
   pagerEl.addEventListener('click', function (e) {
     const link = e.target.closest('a[data-page]');
     if (!link) return;
     e.preventDefault();
-    currentPage = parseInt(link.dataset.page, 10);
-    renderPage();
+    setState({ page: parseInt(link.dataset.page, 10) });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
+  // 支持手改 URL 或浏览器前进/后退
   window.addEventListener('hashchange', function () {
-    const n = readPage();
-    if (n !== currentPage && n >= 1 && n <= pages.length) {
-      currentPage = n;
-      renderPage();
-    }
+    currentState = readState();
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
-
-  /* ---------- 滚动跟踪 ---------- */
-  let scrollTracked = new Set();
-  let suppressScrollUntil = 0;
-  let scrollTrackingStarted = false;
-
-  window.__resetScrollTracking = function () {
-    scrollTracked = new Set();
-    if (window.scrollY > 0) {
-      suppressScrollUntil = Date.now() + 800;
-    }
-  };
-
-  function startScrollTracking() {
-    if (scrollTrackingStarted) return;
-    if (typeof window.umami === 'undefined') return;
-    scrollTrackingStarted = true;
-
-    window.addEventListener('scroll', function () {
-      if (Date.now() < suppressScrollUntil) return;
-
-      const scrollHeight = document.documentElement.scrollHeight - window.innerHeight;
-      if (scrollHeight <= 0) return;
-
-      const scrollPercent = Math.round((window.scrollY / scrollHeight) * 100);
-
-      [50, 90].forEach(function (milestone) {
-        if (scrollPercent >= milestone && !scrollTracked.has(milestone)) {
-          scrollTracked.add(milestone);
-          window.umami.track('scroll-depth-' + milestone);
-        }
-      });
-    }, { passive: true });
-  }
-
-  if (typeof window.umami !== 'undefined') {
-    startScrollTracking();
-  } else {
-    window.addEventListener('umami:loaded', startScrollTracking);
-    let tries = 0;
-    const timer = setInterval(function () {
-      if (typeof window.umami !== 'undefined') {
-        startScrollTracking();
-        clearInterval(timer);
-      } else if (++tries > 20) {
-        clearInterval(timer);
-      }
-    }, 500);
-  }
+  /* ---------- 启动 ---------- */
+  render();
 })();
 </script>
-  <script defer src="https://cloud.umami.is/script.js" data-website-id="57024ad2-239e-4ffa-a4f1-48c6169afa22"></script>
 </body>
 </html>
